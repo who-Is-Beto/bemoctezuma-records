@@ -203,7 +203,7 @@ def resend_verification_email(request):
 resend_verification_email.view_class.throttle_scope = 'email_verify'
 
 
-@api_view(['GET'])
+@api_view(['GET', 'PATCH'])
 @permission_classes([IsAuthenticated])
 def get_me(request):
     """Return the authenticated user's profile, including email_verified.
@@ -211,12 +211,20 @@ def get_me(request):
     The frontend uses this to re-sync the authoritative verification status
     on app load (e.g. after verifying in another tab or upgrading from a
     session stored before the email-verification feature existed).
+    PATCH {cart_suggestions: bool} changes that preference (Mi perfil).
     """
+    if request.method == 'PATCH':
+        wanted = request.data.get('cart_suggestions')
+        if not isinstance(wanted, bool):
+            return error_response("cart_suggestions debe ser verdadero o falso.", status_code=400, code="invalid_preference")
+        request.user.cart_suggestions = wanted
+        request.user.save(update_fields=['cart_suggestions'])
     serializer = UserSerializer(request.user)
     # Only for the user themself (UserSerializer is also nested in public reviews).
     return Response({
         **serializer.data,
         "permissions": sorted(request.user.get_all_permissions()),
+        "cart_suggestions": request.user.cart_suggestions,
     })
 
 

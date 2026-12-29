@@ -99,8 +99,8 @@ def fulfill_checkout(session, cart_code=None):
         ships_with = PreSaleOrder.objects.filter(pk=metadata.get('order_id')).first()
 
     with transaction.atomic():
-        order = Order.objects.create(
-            stripe_checkout_session_id=session['id'],
+        # The webhook and the buyer's return can overlap: whoever loses the race stops here.
+        order, created = Order.objects.get_or_create(stripe_checkout_session_id=session['id'], defaults=dict(
             amount=Decimal(session.get('amount_total') or 0) / Decimal(100) - presale_total,
             ships_with=ships_with,
             currency=session['currency'],
@@ -114,7 +114,9 @@ def fulfill_checkout(session, cart_code=None):
                            else "Preparando para envío" if shipped_to == "home" else ""),
             pickup_bazar=pickup_bazar,
             status='paid',
-        )
+        ))
+        if not created:
+            return
 
         created_items = False
 

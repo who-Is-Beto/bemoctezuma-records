@@ -173,6 +173,10 @@ else:
             'PORT': os.getenv('PG_PORT'),
             'USER': os.getenv('PG_USER'),
             'PASSWORD': os.getenv('PG_PASSWORD'),
+            # Reuse connections: opening one per request was most of the response
+            # time in production. Health checks replace one the server dropped.
+            'CONN_MAX_AGE': 600,
+            'CONN_HEALTH_CHECKS': True,
         }
     }
 

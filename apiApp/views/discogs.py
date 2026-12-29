@@ -4,21 +4,23 @@ from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 
 from .common import error_response
-from ..services import DiscogsServiceError
+from ..services import DiscogsServiceError, normalize_barcode
 from ..services import discogs as discogs_service
 
 
 @api_view(['GET'])
 @permission_classes([IsAuthenticated])
 def discogs_search(request):
-    """Proxy Discogs database search for releases."""
+    """Proxy Discogs database search for releases: ?q= text, or ?barcode= (scanned)."""
     query = request.query_params.get('q', '').strip()
-    if not query:
+    barcode = normalize_barcode(request.query_params.get('barcode'))
+    if not query and not barcode:
         return error_response("q parameter is required", status_code=400, code="query_required")
 
     try:
         payload = discogs_service.discogs_search(
             query,
+            barcode=barcode,
             page=request.query_params.get('page', 1),
             per_page=request.query_params.get('per_page', 25),
         )

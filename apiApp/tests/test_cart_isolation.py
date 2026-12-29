@@ -9,7 +9,7 @@ from django.contrib.auth import get_user_model
 from django.urls import reverse
 from rest_framework.test import APIClient
 
-from apiApp.models import Cart, Record
+from apiApp.models import Cart, CartItem, Record
 
 User = get_user_model()
 
@@ -199,3 +199,31 @@ def test_add_still_accepts_own_cart_code(api_client, record, db):
     resp = _add(api_client, {"cart_code": own.cart_code, "record_id": record.id})
     assert resp.status_code == 200
     assert resp.data["cart_code"] == own.cart_code
+
+
+def test_nobody_reads_or_changes_someone_elses_cart(record, db):
+    """Knowing a cart's code or an item's id isn't enough: it must be yours."""
+    Record.objects.filter(pk=record.pk).update(stock=5)
+    ana, eve = (User.objects.create_user(username=n, email=f'{n}@example.com', password='x', email_verified=True)
+                for n in ('ana', 'eve'))
+    cart = Cart.objects.create(user=ana)
+    item = CartItem.objects.create(cart=cart, record=record, quantity=2)
+    body = {'cart_code': cart.cart_code, 'record_id': record.id}
+    as_eve, as_ana = APIClient(), APIClient()
+    as_eve.force_authenticate(eve)
+    as_ana.force_authenticate(ana)
+
+    assert as_eve.get('/cart-items/').json() == []
+    assert as_eve.put('/cart/update/', {'item_id': item.id, 'quantity': 5}, format='json').status_code == 404
+    for path in ('/cart/remove/', '/cart/remove-all/', '/cart/delete/'):
+        assert as_eve.delete(path, body, format='json').status_code == 404
+    quote = as_eve.post('/shipping/quote/', {**body, 'zip': '15400'}, format='json')
+    checkout = as_eve.post('/create-checkout-session/', {**body, 'shipped_to': 'store'}, format='json')
+    assert [r.json()['error']['code'] for r in (quote, checkout)] == ['cart_empty', 'cart_empty']
+    item.refresh_from_db()
+    assert item.quantity == 2
+
+    assert len(as_ana.get('/cart-items/').json()) == 1
+    assert as_ana.put('/cart/update/', {'item_id': item.id, 'quantity': 3}, format='json').status_code == 200
+    assert as_ana.delete('/cart/remove/', body, format='json').status_code == 200
+    assert not cart.cart_items.exists()

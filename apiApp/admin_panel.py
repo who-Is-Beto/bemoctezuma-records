@@ -30,6 +30,7 @@ TABS = [
     ('manage-records', 'Punto de venta', 'tab_manage_records', [
         ('change_record', 'Editar y vender discos'),
         ('delete_record', 'Eliminar discos'),
+        ('delete_owner_records', 'Eliminar todos los discos de un dueño'),
     ]),
     ('manage-bazares', 'Manejo de bazares', 'tab_manage_bazares', [
         ('add_bazar', 'Crear bazares'),
@@ -51,6 +52,8 @@ TABS = [
     ]),
     # Read-only history; selling itself is change_record in Punto de venta.
     ('sales', 'Ventas', 'tab_sales', []),
+    # Read-only: what customers saved. Discounts from there need change_record.
+    ('wishlists', 'Favoritos', 'tab_wishlists', []),
     ('manage-users', 'Gestionar usuarios', 'tab_manage_users', [
         ('delete_user', 'Eliminar usuarios (no administradores)'),
     ]),

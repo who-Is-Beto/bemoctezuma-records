@@ -7,6 +7,7 @@ by several domain modules, so they live here to avoid circular imports.
 import logging
 from django.conf import settings
 from django.contrib.auth.tokens import default_token_generator
+from django.db.models import Q
 from django.utils.encoding import force_bytes
 from django.utils.http import urlsafe_base64_encode
 from rest_framework.response import Response
@@ -34,6 +35,13 @@ def error_response(message, status_code=400, code="error", details=None):
     if details is not None:
         payload["error"]["details"] = details
     return Response(payload, status=status_code)
+
+
+def _carts_of(user):
+    """The carts ``user`` may read or change: their own, plus the ownerless ones
+    from before carts had an owner (claimed on the next add). Views that
+    take a cart code or an item id must look it up here."""
+    return Cart.objects.filter(Q(user_id=user.pk) | Q(user__isnull=True))
 
 
 def _optimized_cart(cart):

@@ -5,7 +5,7 @@ from decimal import Decimal, InvalidOperation
 from functools import reduce
 
 from django.db.models import Q, Value
-from django.db.models.functions import Replace
+from django.db.models.functions import Lower, Replace
 from django.utils.text import slugify
 
 from ..models import Artist, Category, Genere, Record
@@ -107,7 +107,13 @@ RECORD_ORDERINGS = {
     'newest': '-id',
     'price_asc': 'sell_price',
     'price_desc': '-sell_price',
+    'title_asc': Lower('title').asc(),
+    'title_desc': Lower('title').desc(),
+    # Without an artist (turntables, accessories): always last.
+    'artist_asc': Lower('artist__name').asc(nulls_last=True),
+    'artist_desc': Lower('artist__name').desc(nulls_last=True),
 }
+_TRUE = ('true', '1', 'yes')
 _CONDITION_CODES = {code for code, _ in Record.CONDITIONS}
 
 
@@ -124,7 +130,8 @@ def apply_record_filters(records, params):
 
     genere / artist: slug. condition: comma list of CONDITIONS codes.
     price_min / price_max: inclusive, on the customer price (sell_price, kept in
-    sync by Record.save()). ordering: newest | price_asc | price_desc.
+    sync by Record.save()). ordering: newest |
+    price_asc | price_desc | title_asc | title_desc | artist_asc | artist_desc.
     Invalid values are ignored rather than 400ing a shared/bookmarked URL.
     Also joins the FKs the list serializer nests (1 query instead of 3 per row).
     """
@@ -148,6 +155,43 @@ def apply_record_filters(records, params):
     return records.select_related('artist', 'category').prefetch_related('generes').order_by(ordering, '-id')
 
 
+def catalog_records(params):
+    """The records a /records/ or /search/ request asks for (``query`` = search), filtered and ordered."""
+    available = (params.get('available') or '').lower() in _TRUE
+    if params.get('query'):
+        records = search_records(params['query'], category=params.get('category'), available=available)
+    else:
+        records = Record.objects.all()
+        # "featured" only curates the main listing (non-featured records show up
+        # in search). An artist page lists everything by that artist.
+        if not params.get('artist'):
+            records = records.filter(featured=True)
+        if params.get('category'):
+            records = records.filter(category__slug=params['category'])
+        if available:
+            records = records.filter(stock__gt=0)
+    return apply_record_filters(records, params)
+
+
+def available_facets(params):
+    """Slugs of the formats and genres, and conditions, that lead somewhere from the current filters.
+
+    Each one ignores its own filter, so another format can be picked with one on.
+    """
+    def records_without(key):
+        records = catalog_records({k: v for k, v in params.items() if k != key})
+        return records.order_by().prefetch_related(None).values('id')
+
+    return {
+        'categories': list(Category.objects.filter(records__in=records_without('category'))
+                           .order_by('slug').values_list('slug', flat=True).distinct()),
+        'generes': list(Genere.objects.filter(records__in=records_without('genere'))
+                        .order_by('slug').values_list('slug', flat=True).distinct()),
+        'conditions': list(Record.objects.filter(id__in=records_without('condition')).order_by()
+                           .values_list('condition', flat=True).distinct()),
+    }
+
+
 def _norm_name(name):
     return slugify(name or '').replace('-', '')
 
@@ -166,7 +210,7 @@ def most_similar_artist(artist):
             best, best_score = candidate, score
     return best
 
-def find_record_matches(title, artist_name='', limit=5):
+def find_record_matches(title, artist_name='', limit=5, in_stock=False):
     """Records that may be the same release as one about to be added.
 
     Titles compare ignoring case, accents and punctuation ('Aztlan' = 'Aztlán');
@@ -174,6 +218,7 @@ def find_record_matches(title, artist_name='', limit=5):
     With an artist (Discogs' ' (2)' disambiguation ignored), only that artist's
     records, plus exact titles by others. Exact + same artist come first. The
     add form offers them so stock/owners go to the existing record instead.
+    ``in_stock`` (Encargar): only records for sale, and only that artist's.
     """
     norm_title = _normalized_search_term(title)
     if not norm_title:
@@ -187,13 +232,14 @@ def find_record_matches(title, artist_name='', limit=5):
     ranked = []
     # ponytail: scans every title in Python (slugs aren't reliable: hand-made,
     # truncated, never updated on rename). Fine for thousands of records.
-    for record_id, record_title, record_artist in Record.objects.values_list('id', 'title', 'artist__name'):
+    candidates = Record.objects.filter(stock__gt=0) if in_stock else Record.objects.all()
+    for record_id, record_title, record_artist in candidates.values_list('id', 'title', 'artist__name'):
         other = _normalized_search_term(record_title)
         exact = other == norm_title
         if not exact and not similar(other):
             continue
         same_artist = bool(norm_artist) and _normalized_search_term(record_artist or '') == norm_artist
-        if norm_artist and not same_artist and not exact:
+        if norm_artist and not same_artist and (in_stock or not exact):
             continue
         ranked.append((not (exact and same_artist), not same_artist, not exact, record_id))
 

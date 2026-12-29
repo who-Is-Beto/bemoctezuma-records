@@ -30,6 +30,8 @@ from .catalog import (
     RecordListSerializer,
     RecordCreateSerializer,
     RecordUpdateSerializer,
+    StaleDiscountSerializer,
+    StaleRecordSerializer,
 )
 from .cart import (
     CartItemSerializer,
@@ -80,6 +82,8 @@ __all__ = [
     'RecordListSerializer',
     'RecordCreateSerializer',
     'RecordUpdateSerializer',
+    'StaleDiscountSerializer',
+    'StaleRecordSerializer',
     'CartItemSerializer',
     'CartSerializer',
     'CartStatSerializer',

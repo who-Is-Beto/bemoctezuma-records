@@ -36,8 +36,28 @@ def _discogs_headers():
     return headers
 
 
-def discogs_search(query, *, page=1, per_page=25):
-    """Proxy Discogs database search for releases.
+def normalize_barcode(value):
+    """Digits of an EAN/UPC, or '' when it isn't one. A 13-digit EAN starting
+    with 0 is a 12-digit UPC: scanners report either, so both become the UPC."""
+    digits = re.sub(r'\D', '', str(value or ''))
+    if len(digits) == 13 and digits.startswith('0'):
+        digits = digits[1:]
+    return digits if 8 <= len(digits) <= 14 else ''
+
+
+def _product_code(values):
+    """The first real EAN/UPC in a release's ``barcode`` list, or ''. Discogs mixes
+    in matrix numbers and rights societies, so the check digit has to match."""
+    for value in values or []:
+        code = normalize_barcode(value) if re.fullmatch(r'[\d\s-]+', str(value).strip()) else ''
+        digits = [int(digit) for digit in reversed(code)]
+        if digits and (sum(digits[::2]) + 3 * sum(digits[1::2])) % 10 == 0:
+            return code
+    return ''
+
+
+def discogs_search(query='', *, barcode=None, page=1, per_page=25):
+    """Proxy Discogs database search for releases, by text or by barcode.
 
     Returns a dict with ``results`` and ``pagination`` ready to serialize.
     """
@@ -45,7 +65,7 @@ def discogs_search(query, *, page=1, per_page=25):
         resp = requests.get(
             f'{DISCOGS_API_URL}/database/search',
             params={
-                'q': query,
+                **({'barcode': barcode} if barcode else {'q': query}),
                 'type': 'release',
                 'page': page,
                 'per_page': per_page,
@@ -82,6 +102,10 @@ def discogs_search(query, *, page=1, per_page=25):
             'title': record_title,
             'artist': artist_name,
             'year': item.get('year'),
+            'country': item.get('country', ''),
+            'barcode': _product_code(item.get('barcode')),
+            'label': (item.get('label') or [''])[0],
+            'catno': item.get('catno') or '',
             'cover_image': thumb,
             'genre': genre_str,
             'style': ', '.join(item.get('style', []) or []),
@@ -353,6 +377,7 @@ def discogs_release_detail(release_id):
 
     return {
         'discogs_id': release.get('id'),
+        'barcode': next((i.get('value', '') for i in release.get('identifiers') or [] if i.get('type') == 'Barcode'), ''),
         'title': release.get('title', ''),
         'description': description,
         'images': images,

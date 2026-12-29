@@ -1,9 +1,11 @@
 """Catalog serializers: artist, category, genere, owner and record (read/write)."""
 from django.db import transaction
+from django.utils import timezone
 from rest_framework import serializers
 from rest_framework.validators import UniqueValidator
 
 from ..models import Artist, Category, Genere, Owner, Record, RecordOwner
+from ..services.barcodes import normalize_barcode
 from ..services.copies import copies_by_group, group_id
 
 
@@ -148,6 +150,11 @@ class RecordOwnersMixin(serializers.Serializer):
                 )
         return attrs
 
+    def _restart_listing(self, validated_data):
+        # Back in stock after selling out: it's for sale from today again.
+        if not self.instance.stock and validated_data.get('stock'):
+            validated_data['listed_at'] = timezone.now()
+
     def _save_owners(self, record, owners):
         if owners is None:
             return
@@ -167,10 +174,22 @@ class RecordOwnersMixin(serializers.Serializer):
 
     def update(self, instance, validated_data):
         owners = validated_data.pop('owners', None)
+        self._restart_listing(validated_data)
         with transaction.atomic():
             record = super().update(instance, validated_data)
             self._save_owners(record, owners)
         return record
+
+
+class BarcodeMixin(serializers.Serializer):
+    """Writable ``barcode``: spaces and dashes are fine, anything but an EAN/UPC isn't."""
+    barcode = serializers.CharField(required=False, allow_blank=True, max_length=40)
+
+    def validate_barcode(self, value):
+        code = normalize_barcode(value)
+        if value.strip() and not code:
+            raise serializers.ValidationError('El código de barras debe tener de 8 a 14 dígitos.')
+        return code
 
 
 class RecordCopyOfMixin(serializers.Serializer):
@@ -193,7 +212,7 @@ class RecordCopyOfMixin(serializers.Serializer):
 
 # Business-internal (margin, last sale price): only admin responses carry
 # them (RecordAdminSerializer, plus the owners), never the public catalog.
-PRIVATE_RECORD_FIELDS = ['cost_price', 'final_sale_price']
+PRIVATE_RECORD_FIELDS = ['cost_price', 'final_sale_price', 'listed_at', 'barcode']
 
 
 class CoverThumbsField(serializers.Field):
@@ -261,6 +280,29 @@ class RecordAdminSerializer(RecordDetailSerializer):
         fields = '__all__'
 
 
+class StaleRecordSerializer(serializers.ModelSerializer):
+    """Punto de venta -> Sin vender: what's needed to decide a discount."""
+    artist = serializers.CharField(source='artist.name', default='')
+    category = serializers.CharField(source='category.name', default='')
+    owners = RecordOwnerSerializer(source='owner_stock', many=True)
+    cover_thumbs = CoverThumbsField()
+    days = serializers.SerializerMethodField()
+
+    class Meta:
+        model = Record
+        fields = ['id', 'title', 'artist', 'category', 'condition', 'cover_image_url', 'cover_thumbs', 'price',
+                  'cost_price', 'discount_porcentage', 'stock', 'owners', 'days']
+
+    def get_days(self, obj):
+        return (timezone.now() - obj.listed_at).days
+
+
+class StaleDiscountSerializer(serializers.Serializer):
+    ids = serializers.ListField(child=serializers.IntegerField(), allow_empty=False, max_length=2000)
+    # Capped: 100% would put them online for free.
+    percent = serializers.IntegerField(min_value=0, max_value=90)
+
+
 class RecordListSerializer(serializers.ModelSerializer):
     artist = ArtistSerializer(read_only=True)
     category = CategoryListSerializer(read_only=True)
@@ -270,10 +312,12 @@ class RecordListSerializer(serializers.ModelSerializer):
     # Copies in other conditions, from context['copies'] (copies_by_group of
     # the page: one query). Nested in cart/wishlist/orders it's always [].
     copies = serializers.SerializerMethodField()
+    # People with it in favorites, from context['favorites'] (catalog pages); 0 elsewhere.
+    favorites_count = serializers.SerializerMethodField()
 
     class Meta:
         model = Record
-        fields = ['id', 'title', 'condition', 'category', 'artist', 'generes', 'cover_image_url', 'cover_thumbs', 'price', 'sell_price', 'discount_porcentage', 'stock', 'slug', 'images', 'variant_of', 'copies']
+        fields = ['id', 'title', 'condition', 'category', 'artist', 'generes', 'cover_image_url', 'cover_thumbs', 'price', 'sell_price', 'discount_porcentage', 'stock', 'slug', 'images', 'variant_of', 'copies', 'favorites_count']
 
     def get_sell_price(self, obj):
         """Always return the computed price so stale DB values never leak."""
@@ -282,8 +326,11 @@ class RecordListSerializer(serializers.ModelSerializer):
     def get_copies(self, obj):
         return _copies(self.context.get('copies', {}).get(group_id(obj), []))
 
+    def get_favorites_count(self, obj):
+        return self.context.get('favorites', {}).get(obj.id, 0)
 
-class RecordCreateSerializer(RecordCopyOfMixin, RecordOwnersMixin, serializers.ModelSerializer):
+
+class RecordCreateSerializer(BarcodeMixin, RecordCopyOfMixin, RecordOwnersMixin, serializers.ModelSerializer):
     """Write-only serializer for creating a record via the admin inventory form.
 
     FKs are accepted as plain IDs (not nested objects).
@@ -297,6 +344,7 @@ class RecordCreateSerializer(RecordCopyOfMixin, RecordOwnersMixin, serializers.M
             'cover_image_url', 'price', 'cost_price', 'sell_price',
             'discount_porcentage', 'stock', 'images', 'release_date',
             'featured', 'items_inside', 'weight_grams', 'category', 'owners', 'variant_of',
+            'barcode',
         ]
         extra_kwargs = {
             'price': {'required': True},
@@ -335,7 +383,7 @@ class RecordCreateSerializer(RecordCopyOfMixin, RecordOwnersMixin, serializers.M
         return value
 
 
-class RecordUpdateSerializer(RecordCopyOfMixin, RecordOwnersMixin, serializers.ModelSerializer):
+class RecordUpdateSerializer(BarcodeMixin, RecordCopyOfMixin, RecordOwnersMixin, serializers.ModelSerializer):
     """Writable serializer for admin record updates (PATCH).
 
     FKs are accepted as plain IDs (not nested objects).
@@ -349,7 +397,7 @@ class RecordUpdateSerializer(RecordCopyOfMixin, RecordOwnersMixin, serializers.M
             'cover_image_url', 'price', 'cost_price', 'sell_price',
             'final_sale_price', 'discount_porcentage', 'stock', 'images',
             'release_date', 'featured', 'items_inside', 'weight_grams', 'category',
-            'owners', 'variant_of',
+            'owners', 'variant_of', 'barcode',
         ]
         extra_kwargs = {
             field: {'required': False}

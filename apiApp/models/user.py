@@ -17,6 +17,8 @@ class User(AbstractUser):
     adress = models.TextField(blank=True, null=True)
     profile_picture_url = models.ImageField(blank=True, null=True)
     email_verified = models.BooleanField(default=False)
+    # "Antes de pagar" suggestions in the cart; switched off from Mi perfil.
+    cart_suggestions = models.BooleanField(default=True)
     role = models.CharField(max_length=10, choices=ROLES, default='CUSTOMER')
 
     class Meta:

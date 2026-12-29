@@ -6,8 +6,7 @@ from rest_framework.decorators import api_view, permission_classes
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 
-from .common import _require_email_verified, error_response
-from ..models import Cart
+from .common import _carts_of, _require_email_verified, error_response
 from ..services import (
     PREFERRED_COURIER,
     ShippingQuoteError,
@@ -41,7 +40,7 @@ def shipping_quote(request):
             code="invalid_zip_code",
         )
 
-    cart = Cart.objects.filter(cart_code=cart_code).prefetch_related('cart_items__record__category').first()
+    cart = _carts_of(request.user).filter(cart_code=cart_code).prefetch_related('cart_items__record__category').first()
     if not cart or cart.cart_items.count() == 0:
         return error_response("Cart is empty or not found", status_code=400, code="cart_empty")
 

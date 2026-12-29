@@ -8,8 +8,8 @@ from rest_framework.decorators import api_view, throttle_classes
 from rest_framework.response import Response
 
 from .common import error_response
-from ..serilizers import RecordRequestSerializer
-from ..services import DiscogsServiceError, discogs_album_formats, discogs_album_search
+from ..serilizers import RecordListSerializer, RecordRequestSerializer
+from ..services import DiscogsServiceError, discogs_album_formats, discogs_album_search, find_record_matches
 from ..services.emailing import send_record_request_email
 from ..throttling import LiveScopedRateThrottle
 
@@ -36,6 +36,15 @@ def record_request(request):
 
 
 record_request.view_class.throttle_scope = 'record_request'
+
+
+@api_view(['GET'])
+def record_request_available(request):
+    """Records for sale matching what someone is about to ask for (?artist=&title=)."""
+    title, artist = (request.query_params.get(key, '').strip()[:160] for key in ('title', 'artist'))
+    if not title or not artist:
+        return Response([])
+    return Response(RecordListSerializer(find_record_matches(title, artist, in_stock=True), many=True).data)
 
 
 @api_view(['GET'])

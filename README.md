@@ -101,9 +101,9 @@ El proyecto carga variables de `.env` (producción) y de `.env.local` (desarroll
    python manage.py copy_prod_to_local
    ```
 
-   El comando verifica que Postgres local esté arriba, corre `migrate` sobre el esquema local y luego copia todo (truncando antes las tablas locales). Pide confirmación antes de vaciar la base — usa `--yes` para saltarla y `--skip-migrate` si el esquema ya está al día.
+   El comando verifica que Postgres local esté arriba, pide confirmación, deja tu esquema local en la misma migración que producción, copia todo (truncando antes las tablas locales) y vuelve a aplicar tus migraciones pendientes sobre esos datos, igual que en un deploy. Usa `--yes` para saltar la confirmación y `--skip-migrate` si el esquema ya coincide con el de producción.
 
-   Alternativa directa (mismo mecanismo; conecta con las credenciales de `.env` — prod — y restaura en `.env.local`):
+   Alternativa directa (solo si tu esquema no va adelante de prod; si va adelante se detiene sin borrar nada; conecta con las credenciales de `.env` — prod — y restaura en `.env.local`):
 
    ```bash
    python scripts/copy_prod_to_local.py
@@ -116,7 +116,7 @@ La copia es un **snapshot de la base de datos**: trae las filas de todas las tab
 **Qué se copia y qué no:**
 
 - ✅ Todas las tablas de prod (usuarios, discos, órdenes, carrito, reviews, bazares…).
-- ✅ Solo las columnas **en común** entre prod y local. Si tu esquema local tiene columnas que prod aún no (un cambio sin desplegar), se rellenan con su default; `email_verified` se fuerza a `true` para que la copia no te bloquee el login con el gate de verificación.
+- ✅ Solo las columnas **en común** entre prod y local. Si tu rama tiene migraciones que prod aún no, se aplican después de copiar y llenan sus columnas nuevas; `email_verified` se fuerza a `true` para que la copia no te bloquee el login con el gate de verificación.
 - ❌ **No** se copia `django_migrations`: se conserva el historial de migraciones **local** (el estado aplicado lo decide tu `migrate`, no el de prod).
 - ❌ **No** se copian los archivos de `media/` (imágenes de discos, flyers de bazares…): solo filas de tablas. Los `ImageField`/`FileField` apuntan a rutas locales; si los archivos no existen localmente, las imágenes se ven rotas (los originales viven en Railway/R2).
 
@@ -125,9 +125,10 @@ La copia es un **snapshot de la base de datos**: trae las filas de todas las tab
 1. Verifica que existan `.env` (prod) y `.env.local` (local); si falta alguno, aborta con instrucciones.
 2. Intenta conectar al Postgres local con las `PG_*` de `.env.local`. Si está caído, te dice cómo arrancarlo (`brew services start postgresql@14` en macOS, `systemctl` en Linux).
 3. Revisa que el rol local sea `SUPERUSER` (necesario porque el script usa `session_replication_role`); si no lo es, te avisa antes de fallar.
-4. Corre `python manage.py migrate` sobre la base local para que el esquema exista/esté al día — sin esto la copia falla en una base recién creada (no hay tablas que truncar ni dónde insertar). Sáltalo con `--skip-migrate` si tu esquema ya es correcto.
-5. Pide confirmación (salvo `--yes`), porque el siguiente paso **vacía** tu base local.
+4. Pide confirmación (salvo `--yes`), porque la copia **vacía** tu base local.
+5. Lleva tu esquema local a la última migración aplicada en producción. Sáltalo con `--skip-migrate`.
 6. Ejecuta `scripts/copy_prod_to_local.py` (abajo).
+7. Aplica tus migraciones pendientes sobre los datos copiados.
 
 **Paso a paso de `scripts/copy_prod_to_local.py`:**
 

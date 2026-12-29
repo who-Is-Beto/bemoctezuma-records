@@ -6,7 +6,7 @@ from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 
 from .common import _require_admin, error_response
-from ..models import Artist, Category, Genere, Record
+from ..models import Artist, Category, Genere, Record, WishlistItem
 from ..pagination import StandardResultsSetPagination
 from ..serilizers import (
     ArtistSerializer,
@@ -20,31 +20,33 @@ from ..serilizers import (
     RecordListSerializer,
 )
 from ..services import (
-    apply_record_filters, collapse_copies, copies_by_group, find_record_matches, most_similar_artist, search_artists,
+    apply_record_filters, available_facets, catalog_records, collapse_copies, copies_by_group, find_record_matches,
+    InvalidImage, find_by_barcode, most_similar_artist, normalize_barcode, save_record_photo, search_artists, search_records,
 )
 
 
 @api_view(['GET'])
 def record_list(request):
-    records = Record.objects.all()
-    # "featured" only curates the main listing (non-featured records show up
-    # in search). An artist page lists everything by that artist.
-    if not request.query_params.get('artist'):
-        records = records.filter(featured=True)
+    """The catalog: filters, ordering and joins in services.search.catalog_records."""
+    owned = _owned_records(request)
+    return paginated_records(request, catalog_records(request.query_params.dict()) if owned is None else owned)
 
-    # ?category=lp,7,cd,... -> filter by category slug
-    category = request.query_params.get('category')
-    if category:
-        records = records.filter(category__slug=category)
 
-    # ?available=true -> only records with at least 1 item in stock
-    available = request.query_params.get('available')
-    if available is not None and available.lower() in ('true', '1', 'yes'):
-        records = records.filter(stock__gt=0)
+def _owned_records(request):
+    """Punto de venta's ?owner=<id> filter (every record of that owner, listed or
+    not), or None. Whose a record is stays private: only admins get it."""
+    owner = request.query_params.get('owner', '')
+    if not (owner.isdigit() and request.user.is_authenticated and not _require_admin(request, 'apiApp.tab_manage_records')):
+        return None
+    params = request.query_params
+    records = search_records(params['query']) if params.get('query') else Record.objects.all()
+    return apply_record_filters(records.filter(owner_stock__owner=owner), params)
 
-    # genere / artist / condition / price range / ordering (+ FK joins)
-    records = apply_record_filters(records, request.query_params)
-    return paginated_records(request, records)
+
+@api_view(['GET'])
+def record_facets(request):
+    """The filter options with results, for the same params as /records/ (and ?query=)."""
+    return Response(available_facets(request.query_params.dict()))
 
 
 @api_view(['GET'])
@@ -71,7 +73,9 @@ def paginated_records(request, records):
         records = collapse_copies(records)
     paginator = StandardResultsSetPagination()
     page = paginator.paginate_queryset(records, request)
-    serializer = RecordListSerializer(page, many=True, context={'copies': copies_by_group(page)})
+    favorites = dict(WishlistItem.objects.filter(record__in=[record.id for record in page]).values_list('record').annotate(
+        people=Count('wishlist__user', distinct=True)).order_by())
+    serializer = RecordListSerializer(page, many=True, context={'copies': copies_by_group(page), 'favorites': favorites})
     return paginator.get_paginated_response(serializer.data)
 
 
@@ -87,6 +91,44 @@ def record_create(request):
     record = serializer.save()
     # Return the full detail (admin view: private fields included)
     return Response(RecordAdminSerializer(record).data, status=201)
+
+
+@api_view(['GET'])
+@permission_classes([IsAuthenticated])
+def record_by_barcode(request):
+    """A scanned ?code=: {records, suggestions} (see services.barcodes). Admin, or
+    a role that sells (change_record)."""
+    admin_err = _require_admin(request, 'apiApp.change_record')
+    if admin_err:
+        return admin_err
+    code = normalize_barcode(request.query_params.get('code'))
+    if not code:
+        return error_response("Ese código no es de un producto. Intenta de nuevo.", status_code=400, code="invalid_barcode")
+    records, suggestions = find_by_barcode(code)
+    return Response({
+        'code': code,
+        'records': RecordAdminSerializer(records, many=True).data,
+        'suggestions': RecordAdminSerializer(suggestions, many=True).data,
+    })
+
+
+@api_view(['POST'])
+@permission_classes([IsAuthenticated])
+def record_photo_upload(request):
+    """Store one photo (multipart ``image``) for the record form: {url}. Admin, or
+    a role that adds or edits records."""
+    admin_err = _require_admin(request, 'apiApp.add_record') and _require_admin(request, 'apiApp.change_record')
+    if admin_err:
+        return admin_err
+    upload = request.FILES.get('image')
+    if upload is None:
+        return error_response("Falta la foto.", status_code=400, code="image_required")
+    try:
+        url = save_record_photo(upload)
+    except InvalidImage as exc:
+        return error_response(str(exc), status_code=400, code="invalid_image")
+    # Local storage answers a path; records need a full URL.
+    return Response({'url': request.build_absolute_uri(url)}, status=201)
 
 
 @api_view(['GET'])
