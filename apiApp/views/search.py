@@ -1,9 +1,9 @@
 """Record search view (tokenized, accent- and punctuation-insensitive)."""
 from rest_framework.decorators import api_view
 
-from .catalog import paginated_records
+from .catalog import _owned_records, paginated_records
 from .common import error_response
-from ..services import apply_record_filters, search_records
+from ..services import catalog_records
 
 
 @api_view(['GET'])
@@ -12,21 +12,8 @@ def record_search(request):
     if not query:
         return error_response("query parameter is required", status_code=400, code="query_required")
 
-    # ?available=true -> only records with at least 1 item in stock
-    available = request.query_params.get('available')
-    if available is not None and available.lower() in ('true', '1', 'yes'):
-        available = True
-    else:
-        available = False
-
-    # ?category=lp,7,cd,... -> filter by category slug
-    records = search_records(
-        query,
-        category=request.query_params.get('category'),
-        available=available,
-    )
-    # genere / artist / condition / price range / ordering (+ FK joins)
-    records = apply_record_filters(records, request.query_params)
+    owned = _owned_records(request)
+    records = catalog_records(request.query_params.dict()) if owned is None else owned
 
     # Same paginated envelope as /records/ (count/next/previous/results).
     # "No matches" is a valid, empty page — not an error.

@@ -1,5 +1,6 @@
 """Owners (who a record belongs to) and the sales registered in Punto de venta."""
 import csv
+import logging
 from decimal import Decimal
 
 from django.db import transaction
@@ -16,12 +17,16 @@ from ..serilizers import (
     SaleCreateSerializer,
     SaleSerializer,
     SalesFilterSerializer,
+    StaleDiscountSerializer,
+    StaleRecordSerializer,
 )
 from ..services import (
-    SALES_CSV_HEADER, commission_rate_for, previous_period, notify_sale_owners, presale_history, sales_csv_rows,
-    sales_metrics, split_commission,
-    take_stock,
+    SALES_CSV_HEADER, commission_rate_for, previous_period, notify_sale_owners, online_history,
+    presale_history, sales_csv_rows, sales_metrics, split_commission, take_stock,
+    STALE_DAYS, delete_owner_records, discount_records, inventory_metrics, owner_records_summary, stale_records,
 )
+
+logger = logging.getLogger(__name__)
 
 
 @api_view(['GET'])
@@ -47,6 +52,52 @@ def owner_create(request):
     serializer.is_valid(raise_exception=True)
     serializer.save()
     return Response(serializer.data, status=201)
+
+
+@api_view(['GET', 'DELETE'])
+@permission_classes([IsAuthenticated])
+def owner_records(request, owner_id):
+    """GET: what deleting all of an owner's records would do. DELETE: do it.
+    Records shared with other owners only lose this owner's units; the owner and
+    past sales stay. Admin, or a role with delete_owner_records."""
+    admin_err = _require_admin(request, 'apiApp.delete_owner_records')
+    if admin_err:
+        return admin_err
+    owner = Owner.objects.filter(pk=owner_id).first()
+    if owner is None:
+        return error_response("Dueño no encontrado", status_code=404, code="owner_not_found")
+    if request.method == 'GET':
+        return Response(owner_records_summary(owner))
+    summary = delete_owner_records(owner)
+    logger.warning("User %s deleted all records of owner %s: %s", request.user.pk, owner.pk, summary)
+    return Response(summary)
+
+
+@api_view(['GET'])
+@permission_classes([IsAuthenticated])
+def stale_record_list(request):
+    """Punto de venta → Sin vender: in-stock records for sale for ?days= (default 90)
+    or more, oldest first. Admin, or a role that can edit records."""
+    admin_err = _require_admin(request, 'apiApp.change_record')
+    if admin_err:
+        return admin_err
+    days = request.query_params.get('days', '')
+    days = min(int(days), 3650) if days.isdecimal() else STALE_DAYS
+    # ponytail: unpaginated, "select all" works on the whole list. Paginate past a few thousand.
+    records = stale_records(days).select_related('artist', 'category').prefetch_related('owner_stock__owner')
+    return Response({'days': days, 'results': StaleRecordSerializer(records, many=True).data})
+
+
+@api_view(['POST'])
+@permission_classes([IsAuthenticated])
+def stale_record_discount(request):
+    """Set {percent} (0-90) as the discount of {ids}. Admin, or a role that can edit records."""
+    admin_err = _require_admin(request, 'apiApp.change_record')
+    if admin_err:
+        return admin_err
+    serializer = StaleDiscountSerializer(data=request.data)
+    serializer.is_valid(raise_exception=True)
+    return Response({'updated': discount_records(**serializer.validated_data)})
 
 
 @api_view(['POST'])
@@ -111,7 +162,7 @@ def sale_create(request):
                 cost_price=record.cost_price,
                 commission_amount=share, title=record.title,
                 artist=record.artist.name if record.artist else '',
-                cover_image_url=record.cover_image_url,
+                cover_image_url=record.cover_image_url, listed_at=record.listed_at,
             )
 
     warnings = notify_sale_owners(sale)
@@ -162,14 +213,18 @@ def sales_list(request):
     subtotal = sum((item.price * item.quantity for item in items), Decimal('0.00'))
     commission = sum((item.commission_amount for item in items), Decimal('0.00'))
     cost = sum((item.cost_price * item.quantity for item in items), Decimal('0.00'))
-    # Paid presales count as sales too (on the day they got fully paid).
+    # Paid presales and online orders count as sales too, like in the metrics.
     presales = presale_history(date_from, date_to, owner)
-    subtotal += sum((Decimal(p['subtotal']) for p in presales), Decimal('0.00'))
-    commission += sum((Decimal(p['commission']) for p in presales), Decimal('0.00'))
-    cost += sum((Decimal(p['cost']) for p in presales), Decimal('0.00'))
+    orders = online_history(date_from, date_to, owner)
+    others = presales + [order for order in orders if order['counted']]
+    subtotal += sum((Decimal(row['subtotal']) for row in others), Decimal('0.00'))
+    commission += sum((Decimal(row['commission']) for row in others), Decimal('0.00'))
+    cost += sum((Decimal(row['cost']) for row in others), Decimal('0.00'))
     return Response({
         'results': SaleSerializer(sales, many=True).data,
         'presales': presales,
+        # Every Pedido, for reference (canceled and pending ones aren't in the totals).
+        'orders': orders,
         'totals': {
             'subtotal': str(subtotal),
             'commission': str(commission),
@@ -178,7 +233,7 @@ def sales_list(request):
             'cost': str(cost),
             'profit': str(subtotal - commission - cost),
             'units_without_cost': sum(item.quantity for item in items if not item.cost_price)
-            + sum(p['units_without_cost'] for p in presales),
+            + sum(row['units_without_cost'] for row in others),
         },
     })
 
@@ -200,6 +255,7 @@ def sales_metrics_view(request):
     metrics['previous'] = (
         sales_metrics(*previous_period(date_from, date_to))['summary'] if date_from and date_to else None
     )
+    metrics['inventory'] = inventory_metrics()
     return Response(metrics)
 
 

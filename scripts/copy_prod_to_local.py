@@ -5,7 +5,7 @@ Truncates all local data tables first. Requires a local superuser role
 (or FK-safe insert order).
 
 Usage (from repo root):
-    python scripts/copy_prod_to_local.py
+    python manage.py copy_prod_to_local     (matches the schemas first, then runs this)
 """
 
 import psycopg2
@@ -28,6 +28,19 @@ local.autocommit = True
 
 pcur = prod.cursor()
 lcur = local.cursor()
+
+def migrations(cur):
+    cur.execute("SELECT name FROM django_migrations WHERE app = 'apiApp'")
+    return {r[0] for r in cur.fetchall()}
+
+# Before wiping anything: columns prod doesn't have yet would be filled with
+# NULL and the copy would die halfway, leaving the local DB empty.
+ahead = migrations(lcur) - migrations(pcur)
+if ahead:
+    raise SystemExit(
+        'Tu base local tiene migraciones que prod no: %s\n'
+        'No se tocó nada. Usa: python manage.py copy_prod_to_local' % ', '.join(sorted(ahead))
+    )
 
 # Local-only: bypass FK checks during bulk copy (role is superuser locally)
 lcur.execute('SET session_replication_role = replica')

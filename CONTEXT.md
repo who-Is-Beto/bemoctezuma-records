@@ -4,7 +4,7 @@
 > project so a fresh agent session can pick up where the last one left off.
 > Conventions live in `AGENTS.md` — this file is the *what we just did* snapshot.
 
-Last updated: 2026-09-25
+Last updated: 2026-12-28
 
 ---
 
@@ -654,3 +654,39 @@ then this feature on `features/owners-sales` (0049 depends on 0048).
   pairs identical, 563/11/38 records/formats/genres unchanged). Applied locally. Most records have `cost_price = 0`,
   so profit is overstated until costs are filled in (the UI warns).
 - Tests: `test_formats_generes.py` (9), profit cases in `test_sales_metrics.py` / `test_sales.py`. Suite **269 passed**.
+
+## Stock tools, Ventas and speed (2026-12-28)
+
+- **Speed:** gunicorn runs 1 process × 8 threads (the locmem cache holds throttles and
+  maintenance state, so don't add workers without a shared cache) and Postgres
+  connections persist (`CONN_MAX_AGE`). Requests overlap now: payment confirmation is
+  idempotent under concurrency (`fulfill_checkout`, `fulfil_presale_session`).
+- **`Record.listed_at`** (private): since when the current stock is for sale; restarts when
+  a sold-out record is restocked. Sale and order lines copy it, which gives the time to sell.
+  Migration `0063` backfills it: exact from the Django admin log (first 435 records), then the
+  oldest proof the record existed (ids are chronological), so it's never older than reality.
+- **Punto de venta:** `?owner=` on `/records/` and `/search/` (admins only, ignored for
+  everyone else); `GET/DELETE /owners/<id>/records/` with its own permission
+  `delete_owner_records`; Sin vender = `/records/stale/` + `/records/stale/discount/`.
+  Discounts are never applied automatically.
+- **Ventas:** Registro lists every Pedido, read-only; only paid ones count in the totals.
+- **Catalog:** `/records/facets/` returns the filter options with results. All list/search
+  filtering goes through `services.search.catalog_records`.
+- **Encargar:** `/record-requests/available/?artist=&title=` finds records for sale.
+
+## Barcodes, own photos, wishlists, cart suggestions (2026-12-28)
+
+- **`Record.barcode`** (private, not unique: copies share it). `services/barcodes.py` normalizes
+  EAN/UPC and finds a scan: records with the code, else suggestions through Discogs; picking
+  one in Punto de venta saves the code on it. Migration `0064`.
+- **Scanner** (`BarcodeScanner.tsx`, `lib/barcode.ts`): the browser's `BarcodeDetector` when it
+  exists, else `barcode-detector` + `zxing-wasm` (iPhone), self-hosted and lazy. Needs https or localhost.
+- **Photos:** `POST /records/photos/` re-encodes to WebP (max 1600 px, no metadata). `RecordPhotos.tsx`.
+- **Products without artist** (turntables) are supported everywhere; they need their own weight.
+- **Favoritos tab:** `GET /wishlist/all/`, permission `tab_wishlists`.
+- **"Antes de pagar":** `GET /cart/suggestions/`, once per visit to the cart; `User.cart_suggestions`
+  (Mi perfil, `PATCH /auth/me/`) turns it off.
+- **Photo zoom** (`ImageZoom.tsx`): full-screen viewer on the product page, pinch / wheel / double tap.
+- **Barcode from Discogs** (`BarcodeFromDiscogs.tsx`): record form, only while the code is empty.
+  `discogs_search` returns `barcode` only when its check digit is right.
+- **Catalog scroll animation:** CSS only (`crate-card` in `index.css`, `animation-timeline: view()`).

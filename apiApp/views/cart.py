@@ -3,9 +3,10 @@ from rest_framework.decorators import api_view, permission_classes
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 
-from .common import _optimized_cart, _require_email_verified, error_response
+from .common import _carts_of, _optimized_cart, _require_email_verified, error_response
 from ..models import Cart, CartItem, Record
-from ..serilizers import CartItemSerializer, CartSerializer
+from ..serilizers import CartItemSerializer, CartSerializer, RecordListSerializer
+from ..services import cart_suggestions
 
 
 @api_view(['GET'])
@@ -37,6 +38,16 @@ def get_cart(request, cart_code):
 
 @api_view(['GET'])
 @permission_classes([IsAuthenticated])
+def get_cart_suggestions(request):
+    """Records to offer before paying ?cart_code=; [] when the user turned them off."""
+    cart = Cart.objects.filter(user=request.user, cart_code=request.query_params.get('cart_code', '')).first()
+    if cart is None or not request.user.cart_suggestions:
+        return Response([])
+    return Response(RecordListSerializer(cart_suggestions(cart), many=True).data)
+
+
+@api_view(['GET'])
+@permission_classes([IsAuthenticated])
 def get_all_carts(request):
     blocked = _require_email_verified(request)
     if blocked:
@@ -55,7 +66,7 @@ def get_all_cart_items(request):
     blocked = _require_email_verified(request)
     if blocked:
         return blocked
-    cart_items = CartItem.objects.select_related(
+    cart_items = CartItem.objects.filter(cart__user=request.user).select_related(
         'record__artist', 'record__category',
     ).prefetch_related('record__generes')
     serializer = CartItemSerializer(cart_items, many=True)
@@ -140,8 +151,8 @@ def update_cart_quantity(request):
         return error_response("quantity must be at least 1", status_code=400, code="quantity_invalid")
 
     try:
-        cartitem = CartItem.objects.get(id=cart_item_id)
-    except CartItem.DoesNotExist:
+        cartitem = CartItem.objects.get(id=cart_item_id, cart__in=_carts_of(request.user))
+    except (CartItem.DoesNotExist, TypeError, ValueError):
         return error_response("Cart item not found", status_code=404, code="cart_item_not_found")
     if quantity > cartitem.record.stock:
         return error_response(
@@ -170,7 +181,7 @@ def remove_cart_item(request):
         return error_response("cart_code and record_id are required", status_code=400, code="missing_params")
 
     try:
-        cart = Cart.objects.get(cart_code=cart_code)
+        cart = _carts_of(request.user).get(cart_code=cart_code)
         cart_item = CartItem.objects.get(record_id=record_id, cart=cart)
         cart_item.delete()
         cart = _optimized_cart(cart)
@@ -190,7 +201,7 @@ def remove_all_cart_items(request):
         return blocked
     cart_code = request.data.get('cart_code')
     try:
-        cart = Cart.objects.get(cart_code=cart_code)
+        cart = _carts_of(request.user).get(cart_code=cart_code)
         cart.cart_items.all().delete()
         serializer = CartSerializer(cart)
         return Response(serializer.data, status=200)
@@ -206,7 +217,7 @@ def delete_cart(request):
         return blocked
     cart_code = request.data.get('cart_code')
     try:
-        cart = Cart.objects.get(cart_code=cart_code)
+        cart = _carts_of(request.user).get(cart_code=cart_code)
         cart.delete()
         return Response({"message": "Cart deleted successfully"}, status=200)
     except Cart.DoesNotExist:

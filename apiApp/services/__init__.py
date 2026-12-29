@@ -39,6 +39,8 @@ from .search import (
     _record_token_q,
     _slug_contains,
     apply_record_filters,
+    available_facets,
+    catalog_records,
     find_record_matches,
     most_similar_artist,
     search_artists,
@@ -55,10 +57,15 @@ from .config import (
     get_maintenance_state,
     set_maintenance_state,
 )
-from .inventory import take_stock
+from .barcodes import find_by_barcode, normalize_barcode
+from .suggestions import cart_suggestions
+from .uploads import InvalidImage, save_record_photo
+from .inventory import (
+    STALE_DAYS, delete_owner_records, discount_records, owner_records_summary, stale_records, take_stock,
+)
 from .copies import CONDITION_RANK, collapse_copies, copies_by_group, group_id, promote_first_copy
 from .thumbnails import THUMB_WIDTHS, make_cover_thumbs, refresh_cover_thumbs, thumbs_are_stale
-from .sales import SALES_CSV_HEADER, commission_rate_for, previous_period, notify_sale_owners, presale_history, sales_csv_rows, sales_metrics, split_commission
+from .sales import SALES_CSV_HEADER, commission_rate_for, inventory_metrics, previous_period, notify_sale_owners, online_history, presale_history, sales_csv_rows, sales_metrics, split_commission
 
 __all__ = [
     # emailing
@@ -90,6 +97,8 @@ __all__ = [
     '_record_token_q',
     '_slug_contains',
     'apply_record_filters',
+    'available_facets',
+    'catalog_records',
     'find_record_matches',
     'most_similar_artist',
     'search_artists',
@@ -103,7 +112,18 @@ __all__ = [
     # config
     'get_maintenance_state',
     'set_maintenance_state',
+    # barcodes, cart suggestions, uploads
+    'find_by_barcode',
+    'normalize_barcode',
+    'cart_suggestions',
+    'InvalidImage',
+    'save_record_photo',
     # inventory
+    'STALE_DAYS',
+    'delete_owner_records',
+    'discount_records',
+    'owner_records_summary',
+    'stale_records',
     'take_stock',
     # copies
     'CONDITION_RANK',
@@ -122,6 +142,8 @@ __all__ = [
     'sales_csv_rows',
     'notify_sale_owners',
     'sales_metrics',
+    'inventory_metrics',
+    'online_history',
     'presale_history',
     'previous_period',
     'split_commission',

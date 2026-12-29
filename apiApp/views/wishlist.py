@@ -1,15 +1,15 @@
 """Wishlist ("Favoritos"): each user saves records to their own list.
 
-Every endpoint acts only on request.user's wishlist: there is no way to read
-or change someone else's. The list is created on the first save.
+Customer endpoints act only on request.user's wishlist. The list is created on
+the first save. ``admin_wishlists`` is the store's read-only view of all of them.
 """
 from rest_framework.decorators import api_view, permission_classes
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 
-from .common import error_response
+from .common import _require_admin, error_response
 from ..models import Record, Wishlist, WishlistItem
-from ..serilizers import WishlistItemSerializer
+from ..serilizers import RecordListSerializer, WishlistItemSerializer
 
 
 def _wishlist_of(user, create=False):
@@ -71,3 +71,33 @@ def wishlist_remove(request, record_id):
     if wishlist:
         wishlist.wishlist_items.filter(record_id=record_id).delete()
     return Response(status=204)
+
+
+@api_view(['GET'])
+@permission_classes([IsAuthenticated])
+def admin_wishlists(request):
+    """Administración → Favoritos: every saved record with how many people want it
+    (most wanted first), and each customer's list as [{record, added_at}].
+    Admin, or a role with the Favoritos tab."""
+    admin_err = _require_admin(request, 'apiApp.tab_wishlists')
+    if admin_err:
+        return admin_err
+    # ponytail: unpaginated, both views come from the same rows. Paginate past a few thousand saves.
+    people, wanted_by = {}, {}
+    items = WishlistItem.objects.filter(wishlist__user__isnull=False).select_related('wishlist__user').order_by('-added_at', '-id')
+    for item in items:
+        user = item.wishlist.user
+        if user.id in wanted_by.setdefault(item.record_id, set()):
+            continue  # a legacy second list with the same record
+        wanted_by[item.record_id].add(user.id)
+        person = people.setdefault(user.id, {
+            'id': user.id, 'name': user.get_full_name() or user.username, 'email': user.email, 'items': [],
+        })
+        person['items'].append({'record': item.record_id, 'added_at': item.added_at})
+    records = Record.objects.filter(id__in=wanted_by).select_related('artist', 'category').prefetch_related('generes')
+    favorites = {record_id: len(users) for record_id, users in wanted_by.items()}
+    data = RecordListSerializer(records, many=True, context={'favorites': favorites}).data
+    return Response({
+        'records': sorted(data, key=lambda r: (-r['favorites_count'], r['title'].lower())),
+        'people': sorted(people.values(), key=lambda p: (-len(p['items']), p['name'].lower())),
+    })

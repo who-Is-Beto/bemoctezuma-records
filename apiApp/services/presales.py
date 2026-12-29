@@ -724,6 +724,9 @@ def fulfil_presale_session(session):
     with transaction.atomic():
         items = list(order.items.all())
         options = PreSaleOption.objects.select_for_update().in_bulk([item.option_id for item in items])
+        # Again under the lock: the webhook and the buyer's return can overlap.
+        if PreSalePayment.objects.filter(stripe_checkout_session_id=session['id']).exists():
+            return order
         order.refresh_from_db()
         hold_gone = order.hold_expires_at is None or order.hold_expires_at <= timezone.now()
         # A live hold already counts this order's own copies; only an expired one can oversell.

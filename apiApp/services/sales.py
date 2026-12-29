@@ -4,6 +4,7 @@ import logging
 from collections import defaultdict
 from datetime import timedelta
 from decimal import ROUND_DOWN, ROUND_HALF_UP, Decimal
+from statistics import mean, median
 
 from django.conf import settings
 from django.utils import timezone
@@ -11,7 +12,8 @@ from django.utils import timezone
 from ..emails import send_email
 from types import SimpleNamespace
 
-from ..models import Order, PreSaleOrder, Sale
+from ..models import Order, PreSaleOrder, Record, Sale
+from .inventory import STALE_DAYS, stale_records
 
 logger = logging.getLogger(__name__)
 
@@ -115,7 +117,7 @@ ONLINE_SALE_STATUSES = ('paid', 'shipped', 'delivered')
 def _paid_presales(date_from=None, date_to=None):
     """Presale orders whose record price is fully paid, on the store day it got paid."""
     orders = PreSaleOrder.objects.filter(paid_at__isnull=False).exclude(status='cancelado').prefetch_related(
-        'payments', 'items__option__presale', 'items__option__owner')
+        'payments', 'items__option__presale', 'items__option__owner', 'items__option__category')
     if date_from:
         orders = orders.filter(paid_at__date__gte=date_from)
     if date_to:
@@ -262,6 +264,59 @@ def _timeline(days, date_from, date_to):
     return {'grain': 'month' if monthly else 'day', 'points': [point(p, b) for p, b in periods.items()]}
 
 
+# Upper bound (days, inclusive) of each "how long it took to sell" group.
+SELL_TIME_BUCKETS = [('0-7', 7), ('8-30', 30), ('31-90', 90), ('90+', None)]
+
+
+def _days_to_sell(item, sold_at):
+    """Store days from when the record went on sale to ``sold_at``; None when unknown."""
+    if item.listed_at is None:
+        return None
+    return max((timezone.localdate(sold_at) - timezone.localdate(item.listed_at)).days, 0)
+
+
+def _time_to_sell(sold):
+    """How long records took to sell, from [(days or None, title, artist, units)]."""
+    known = [row for row in sold if row[0] is not None]
+    days = [row[0] for row in known for _ in range(row[3])]
+    buckets, floor = [], -1
+    for label, top in SELL_TIME_BUCKETS:
+        buckets.append({'label': label, 'units': sum(1 for d in days if d > floor and (top is None or d <= top))})
+        floor = top
+    by_speed = sorted(known, key=lambda row: row[0])
+
+    def rows(lines):
+        return [{'title': title, 'artist': artist, 'days': d} for d, title, artist, _ in lines]
+
+    return {
+        'units': len(days),
+        # Sold before the listing date was recorded: left out of every number here.
+        'unknown_units': sum(row[3] for row in sold if row[0] is None),
+        'average_days': round(mean(days)) if days else None,
+        'median_days': round(median(days)) if days else None,
+        'buckets': buckets,
+        'fastest': rows(by_speed[:5]),
+        'slowest': rows(by_speed[::-1][:5]),
+    }
+
+
+def inventory_metrics():
+    """What's on the shelf right now, and how much of it is past STALE_DAYS."""
+    def totals(records):
+        rows = [(r.stock, r.effective_price) for r in records.only('stock', 'price', 'discount_porcentage')]
+        return {
+            'records': len(rows),
+            'units': sum(stock for stock, _ in rows),
+            'value': str(_cents(sum((price * stock for stock, price in rows), ZERO))),
+        }
+
+    return {
+        'in_stock': totals(Record.objects.filter(stock__gt=0)),
+        'stale': totals(stale_records()),
+        'stale_days': STALE_DAYS,
+    }
+
+
 def previous_period(date_from, date_to):
     """The same number of days right before [date_from, date_to]."""
     span = (date_to - date_from).days + 1
@@ -279,9 +334,9 @@ def sales_metrics(date_from=None, date_to=None):
     get the fee share of their lines, the shipping share stays with the store.
     Profit is net minus the cost saved on each line at sale time.
     """
-    sales = Sale.objects.prefetch_related('items__owner')
+    sales = Sale.objects.prefetch_related('items__owner', 'items__record__category')
     orders = Order.objects.filter(status__in=ONLINE_SALE_STATUSES).prefetch_related(
-        'order_items__record__artist', 'order_items__owner'
+        'order_items__record__category', 'order_items__owner'
     )
     # __date converts to TIME_ZONE: store days, like the Ventas history.
     if date_from:
@@ -299,6 +354,15 @@ def sales_metrics(date_from=None, date_to=None):
     days = defaultdict(lambda: {'pos': _bucket(), 'online': _bucket(), 'presale': _bucket()})
     records = {}
     owners = {}
+    formats = defaultdict(lambda: {'units': 0, 'gross': ZERO, 'days': []})
+    sold = []  # (days on sale or None, title, artist, units) per line
+
+    def add_format(category, quantity, gross, days=None):
+        row = formats[category.name if category else 'Sin formato']
+        row['units'] += quantity
+        row['gross'] += gross
+        if days is not None:
+            row['days'] += [days] * quantity
 
     def add_record(record_id, title, artist, cover, quantity, gross):
         key = record_id or f'deleted:{title}'
@@ -332,6 +396,9 @@ def sales_metrics(date_from=None, date_to=None):
             add_record(item.record_id, item.title or '(disco eliminado)', item.artist,
                        item.cover_image_url, item.quantity, line)
             add_owner(item.owner, item, line, item.commission_amount)
+            taken = _days_to_sell(item, sale.created_at)
+            sold.append((taken, item.title or '(disco eliminado)', item.artist, item.quantity))
+            add_format(item.record.category if item.record else None, item.quantity, line, taken)
 
     shipping = ZERO
     for order in orders:
@@ -349,12 +416,15 @@ def sales_metrics(date_from=None, date_to=None):
             line = item.price * item.quantity
             add_record(
                 item.record_id,
-                record.title if record else '(disco eliminado)',
-                record.artist.name if record and record.artist else '',
+                item.title or '(disco eliminado)',
+                item.artist,
                 record.cover_image_url if record else None,
                 item.quantity, line,
             )
             add_owner(item.owner, item, line, fee * line / order.amount)
+            taken = _days_to_sell(item, order.created_at)
+            sold.append((taken, item.title or '(disco eliminado)', item.artist, item.quantity))
+            add_format(record.category if record else None, item.quantity, line, taken)
 
     for order in _paid_presales(date_from, date_to):
         figures = presale_figures(order)
@@ -372,6 +442,7 @@ def sales_metrics(date_from=None, date_to=None):
             presale = line.option.presale
             add_record(f'presale:{line.option.id}', f'{presale.title} · {line.option.name}', presale.artist,
                        None, line.quantity, line_gross)
+            add_format(line.option.category, line.quantity, line_gross)
             add_owner(line.owner, line, line_gross, commission * line_gross / gross if gross else ZERO)
 
     summary = _bucket()
@@ -391,6 +462,12 @@ def sales_metrics(date_from=None, date_to=None):
         'sale_channels': [
             {'channel': name, **_money_fields(bucket)}
             for name, bucket in sorted(places.items(), key=lambda m: m[1]['gross'], reverse=True)
+        ],
+        'time_to_sell': _time_to_sell(sold),
+        'formats': [
+            {'name': name, 'units': row['units'], 'gross': str(_cents(row['gross'])),
+             'average_days': round(mean(row['days'])) if row['days'] else None}
+            for name, row in sorted(formats.items(), key=lambda f: f[1]['gross'], reverse=True)
         ],
         'top_records': [{**row, 'gross': str(_cents(row['gross']))} for row in top_records],
         'owners': [
@@ -426,7 +503,7 @@ def sales_csv_rows(date_from=None, date_to=None, owner_id=None):
     """
     sales = Sale.objects.prefetch_related('items__owner', 'items__record')
     orders = Order.objects.filter(status__in=ONLINE_SALE_STATUSES).prefetch_related(
-        'order_items__record__artist', 'order_items__owner'
+        'order_items__record', 'order_items__owner'
     )
     if date_from:
         sales = sales.filter(created_at__date__gte=date_from)
@@ -464,11 +541,9 @@ def sales_csv_rows(date_from=None, date_to=None, owner_id=None):
         for item in order.order_items.all():
             if owner_id and item.owner_id != owner_id:
                 continue
-            record = item.record
             rows.append(row(
                 order.created_at, 'En línea', 'Tienda en línea', f'Orden #{order.id}', 'Stripe', order.user_email, item,
-                record.title if record else '(disco eliminado)',
-                record.artist.name if record and record.artist else '',
+                item.title or '(disco eliminado)', item.artist,
                 fee * item.price * item.quantity / order.amount if order.amount else ZERO,
             ))
     for order in _paid_presales(date_from, date_to):
@@ -542,6 +617,66 @@ def presale_history(date_from=None, date_to=None, owner_id=None):
         })
     rows.sort(key=lambda row: row['paid_at'], reverse=True)
     return rows
+
+
+def online_history(date_from=None, date_to=None, owner_id=None):
+    """Ventas → Registro rows for the online orders (Pedidos), newest first, every status.
+
+    For reference only: they're updated in Pedidos. ``counted`` says whether the
+    order is a sale (paid and not canceled), i.e. part of the totals. With
+    ``owner_id``, only orders with that owner's records, and money counts only those.
+    """
+    orders = Order.objects.order_by('-created_at', '-id').prefetch_related('order_items__record', 'order_items__owner')
+    if date_from:
+        orders = orders.filter(created_at__date__gte=date_from)
+    if date_to:
+        orders = orders.filter(created_at__date__lte=date_to)
+    history = []
+    for order in orders:
+        lines = list(order.order_items.all())
+        mine = [line for line in lines if not owner_id or line.owner_id == owner_id]
+        if owner_id and not mine:
+            continue
+        counted = order.status in ONLINE_SALE_STATUSES
+        fee = estimated_stripe_fee(order.amount) if counted else ZERO
+        shipping = order.shipping_cost or ZERO
+        # Same gross as the metrics; one owner's is what their lines add up to.
+        subtotal = sum((l.price * l.quantity for l in mine), ZERO) if owner_id else order.amount - shipping
+        commission = _cents(fee * subtotal / order.amount) if owner_id and order.amount else fee
+        cost, uncosted = _costs(mine)
+
+        def item(line):
+            gross = line.price * line.quantity
+            share = _cents(fee * gross / order.amount) if order.amount else ZERO
+            return {
+                'id': line.id,
+                'title': line.title,
+                'artist': line.artist,
+                'cover_image_url': line.record.cover_image_url if line.record else None,
+                'owner': {'id': line.owner.id, 'name': line.owner.name, 'email': line.owner.email} if line.owner else None,
+                'quantity': line.quantity,
+                'price': str(line.price),
+                'cost_price': str(line.cost_price),
+                'profit': str(gross - share - line.cost_price * line.quantity),
+            }
+
+        history.append({
+            'id': order.id,
+            'created_at': order.created_at.isoformat(),
+            'status': order.status,
+            'counted': counted,
+            'user_email': order.user_email,
+            'shipped_to': order.shipped_to,
+            'shipping': str(_cents(shipping)),
+            'subtotal': str(_cents(subtotal)),
+            'commission': str(commission),
+            'final_sale_price': str(_cents(subtotal - commission)),
+            'cost': str(_cents(cost)),
+            'profit': str(_cents(subtotal - commission - cost)),
+            'units_without_cost': uncosted,
+            'items': [item(line) for line in lines],
+        })
+    return history
 
 
 def notify_presale_owner(order):

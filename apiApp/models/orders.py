@@ -53,9 +53,21 @@ class OrderItem(models.Model):
     # Unit cost at sale time (Record.cost_price changes or the record is deleted
     # later): what profit is measured against. 0 = no cost was recorded.
     cost_price = models.DecimalField(max_digits=10, decimal_places=2, default=Decimal('0.00'))
+    # Snapshot at sale time (see save), so the order still says what it was after
+    # the record is deleted. listed_at null = unknown.
+    title = models.CharField(max_length=255, blank=True, default='')
+    artist = models.CharField(max_length=255, blank=True, default='')
+    listed_at = models.DateTimeField(null=True, blank=True)
+
+    def save(self, *args, **kwargs):
+        if self._state.adding and self.record and not self.title:
+            self.title = self.record.title
+            self.artist = self.record.artist.name if self.record.artist else ''
+            self.listed_at = self.record.listed_at
+        super().save(*args, **kwargs)
 
     def __str__(self):
-        title = self.record.title if self.record else "(disco eliminado)"
+        title = self.title or "(disco eliminado)"
         return f"{self.quantity} x {title} en la orden {self.order.id}"
 
 class Sale(models.Model):
@@ -103,6 +115,8 @@ class SaleItem(models.Model):
     title = models.CharField(max_length=255, blank=True, default='')
     artist = models.CharField(max_length=255, blank=True, default='')
     cover_image_url = models.URLField(max_length=200, blank=True, null=True)
+    # When the record went on sale (Record.listed_at): time to sell. Null = unknown.
+    listed_at = models.DateTimeField(null=True, blank=True)
 
     def __str__(self):
         return f"{self.quantity} x {self.title or '(disco eliminado)'} en la venta {self.sale_id}"

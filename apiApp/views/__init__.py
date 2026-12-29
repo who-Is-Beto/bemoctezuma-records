@@ -52,7 +52,10 @@ from .catalog import (
     get_category_detail,
     get_category_list,
     record_create,
+    record_by_barcode,
     record_detail,
+    record_facets,
+    record_photo_upload,
     record_matches,
     record_list,
     record_featured,
@@ -63,16 +66,19 @@ from .cart import (
     get_all_cart_items,
     get_all_carts,
     get_cart,
+    get_cart_suggestions,
     remove_all_cart_items,
     remove_cart_item,
     update_cart_quantity,
 )
 from .record_requests import (
     record_request,
+    record_request_available,
     record_request_discogs_formats,
     record_request_discogs_search,
 )
 from .wishlist import (
+    admin_wishlists,
     wishlist_add,
     wishlist_detail,
     wishlist_ids,
@@ -112,9 +118,12 @@ from .config import maintenance_config
 from .sales import (
     owner_create,
     owner_list,
+    owner_records,
     sale_create,
     sales_list,
     sales_metrics_view,
+    stale_record_discount,
+    stale_record_list,
     sales_export,
 )
 from .presales_admin import (
@@ -253,6 +262,15 @@ __all__ = [
     # sales
     'owner_create',
     'owner_list',
+    'owner_records',
+    'record_facets',
+    'record_by_barcode',
+    'record_photo_upload',
+    'get_cart_suggestions',
+    'admin_wishlists',
+    'record_request_available',
+    'stale_record_discount',
+    'stale_record_list',
     'sale_create',
     'sales_list',
     'sales_metrics_view',

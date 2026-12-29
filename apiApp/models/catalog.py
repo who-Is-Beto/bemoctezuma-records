@@ -2,6 +2,7 @@ from decimal import Decimal
 
 from django.core.validators import MaxValueValidator, MinValueValidator
 from django.db import models
+from django.utils import timezone
 from django.utils.text import slugify
 
 
@@ -120,6 +121,16 @@ class Record(models.Model):
     # price, stock, owners), grouped under the first one. The catalog shows a
     # group as one card. Groups are one level deep (see services/copies.py).
     variant_of = models.ForeignKey('self', on_delete=models.SET_NULL, related_name='variants', blank=True, null=True)
+    # Since when the current stock is for sale: set on creation, restarted when a
+    # sold-out record is restocked. Time to sell and "Sin vender" count from here.
+    listed_at = models.DateTimeField(default=timezone.now)
+    # EAN/UPC digits (services.barcodes.normalize_barcode); blank = none recorded.
+    # Not unique: copies of a release in other conditions share it.
+    barcode = models.CharField(max_length=14, blank=True, default='', db_index=True)
+
+    class Meta:
+        # Wipes an owner's whole inventory, so it's granted apart from delete_record.
+        permissions = [('delete_owner_records', 'Eliminar todos los discos de un dueño')]
 
     def __str__(self):
         return f"{self.title} by {self.artist}"

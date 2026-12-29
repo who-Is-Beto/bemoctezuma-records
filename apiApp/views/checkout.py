@@ -13,8 +13,8 @@ from rest_framework.decorators import api_view, permission_classes
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 
-from .common import _require_email_verified, error_response
-from ..models import Bazar, Cart, Order
+from .common import _carts_of, _require_email_verified, error_response
+from ..models import Bazar, Order
 from ..services import presales as presale_svc
 from ..services.presales import fulfil_presale_session
 from ..services import (
@@ -101,7 +101,7 @@ def create_stripe_checkout_session(request):
     if not email:
         return error_response("User email not found", status_code=400, code="user_email_missing")
 
-    cart = Cart.objects.filter(cart_code=cart_code).prefetch_related('cart_items__record').first()
+    cart = _carts_of(request.user).filter(cart_code=cart_code).prefetch_related('cart_items__record').first()
 
     if not cart or cart.cart_items.count() == 0:
         return error_response("Cart is empty or not found", status_code=400, code="cart_empty")
