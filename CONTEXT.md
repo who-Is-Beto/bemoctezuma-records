@@ -690,3 +690,14 @@ then this feature on `features/owners-sales` (0049 depends on 0048).
 - **Barcode from Discogs** (`BarcodeFromDiscogs.tsx`): record form, only while the code is empty.
   `discogs_search` returns `barcode` only when its check digit is right.
 - **Catalog scroll animation:** CSS only (`crate-card` in `index.css`, `animation-timeline: view()`).
+
+## Presale reservations and page (2026-12-30)
+
+- Going back from Stripe frees the copies: the page calls `POST /presales/release/`
+  (`useLeftCheckout`), which closes the Stripe page (`PreSaleOrder.checkout_session_id`) and
+  cancels the unpaid order. If it can't be closed, the hold stays and lapses in 35 min. A new
+  attempt with the same version, or Stripe's `checkout.session.expired`, releases it too.
+- `bought` counts only real orders, never a payment page left open. The picks stay in the bag
+  until the payment is confirmed.
+- `/preventas/:slug` shows prices and both ways to pay to everyone, logged in or not; one tap
+  picks a version. `AddToOrder` offers the cart and other presales before paying.

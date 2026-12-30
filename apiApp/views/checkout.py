@@ -14,7 +14,7 @@ from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 
 from .common import _carts_of, _require_email_verified, error_response
-from ..models import Bazar, Order
+from ..models import Bazar, Order, PreSaleOrder
 from ..services import presales as presale_svc
 from ..services.presales import fulfil_presale_session
 from ..services import (
@@ -219,12 +219,14 @@ def create_stripe_checkout_session(request):
             mode='payment',
             locale='es',
             success_url=success_url,
-            cancel_url=f"{settings.FRONTEND_URL.rstrip('/')}/carrito",
+            cancel_url=f"{settings.FRONTEND_URL.rstrip('/')}/carrito{'?pago=cancelado' if presale_order else ''}",
             customer_email=email,
             # Keep cart reference in two places to make webhook processing resilient.
             client_reference_id=cart_code,
             metadata=metadata,
         )
+        if presale_order is not None:
+            PreSaleOrder.objects.filter(pk=presale_order.pk).update(checkout_session_id=checkout_session.get('id') or '')
         print(
             f">>> checkout session created | id={checkout_session.get('id')} "
             f"cart_code={cart_code} client_reference_id={checkout_session.get('client_reference_id')}"
@@ -258,6 +260,8 @@ def _presale_part(user, lines, amount, shipped_to, shipping_details, together_ca
     if shipping:
         records = [(item.record, item.quantity) for item in together_cart.cart_items.all()] if together_cart else ()
         quote = presale_svc.quote_shipping(lines, shipping_details['zip'], records)
+    # A payment they left open doesn't compete with this one for the copies or the limit.
+    presale_svc.release_unpaid(user, [option.pk for option, _ in lines])
     order = presale_svc.create_order(
         lines, buyer=user, source='online', delivery='shipping' if shipping else 'pickup',
         shipping_details=dict(shipping_details) if shipping else None, amount=amount,
@@ -369,6 +373,8 @@ def stripe_webhook(request):
 
         fulfill_checkout(session, cart_code)
         print(f">>> fulfill_checkout called for cart_code={cart_code} (200)")
+    elif event_type == 'checkout.session.expired':
+        presale_svc.release_expired_session(event['data']['object'])
     elif event_type == 'checkout.session.async_payment_failed':
         # TODO: notify the user or mark a pending order/cart as failed if needed.
         print(">>> async payment failed event received (200)")

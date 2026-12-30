@@ -100,6 +100,12 @@ def held_by_user(option, user):
     return option.items.filter(_holding(), order__user=user).aggregate(s=Sum('quantity'))['s'] or 0
 
 
+def bought_by_user(option, user):
+    """Copies of ``option`` this user really has. A payment page left open isn't a purchase."""
+    return option.items.filter(order__status__in=HOLDING_STATUSES, order__user=user).aggregate(
+        s=Sum('quantity'))['s'] or 0
+
+
 def parse_items(raw, presale=None):
     """[{option_id, quantity}] → [(PreSaleOption, qty)], or PresaleError('invalid_items').
 
@@ -343,6 +349,51 @@ def create_order(lines, *, buyer, source, delivery, shipping_details, amount, me
                            shipping_amount=split['shipping_cost'] or ZERO)
             order.refresh_from_db()
     return order
+
+
+def _cancel_unpaid(order_id):
+    """Free the copies of a reservation that was never paid. True when it did."""
+    with transaction.atomic():
+        order = PreSaleOrder.objects.select_for_update().filter(pk=order_id, status='pending_payment').first()
+        if order is None or paid_amount(order) > 0:
+            return False
+        order.status, order.hold_expires_at = 'cancelado', None
+        order.save(update_fields=['status', 'hold_expires_at', 'updated_at'])
+        _log(order, 'status', 'pending_payment → cancelado · no terminó el pago')
+    return True
+
+
+def release_unpaid(user, option_ids=None):
+    """The buyer left Stripe without paying: give their copies back now instead of
+    when the hold lapses. Returns how many reservations were released.
+
+    Each Stripe page is closed first, so copies someone else can take can never
+    be paid there. If it can't be closed (it was paid, Stripe is down, it has no
+    session saved) the hold stays and lapses on its own. ``option_ids`` limits it
+    to reservations with any of those versions.
+    """
+    import stripe
+    orders = PreSaleOrder.objects.filter(user=user, source='online', status='pending_payment').exclude(
+        checkout_session_id='')
+    if option_ids is not None:
+        orders = orders.filter(items__option__in=option_ids).distinct()
+    released = 0
+    for order in orders:
+        if order.hold_expires_at and order.hold_expires_at > timezone.now():
+            try:
+                stripe.checkout.Session.expire(order.checkout_session_id)
+            except Exception:
+                logger.info("Presale %s: its Stripe page couldn't be closed, the hold stays", order.code, exc_info=True)
+                continue
+        released += _cancel_unpaid(order.pk)
+    return released
+
+
+def release_expired_session(session):
+    """Stripe closed a reservation's page unpaid (checkout.session.expired)."""
+    metadata = session.get('metadata') or {}
+    if metadata.get('kind') in ('presale', 'combined') and metadata.get('purpose') == 'reserve':
+        _cancel_unpaid(metadata.get('order_id'))
 
 
 def record_payment(order, amount, method, *, note='', registered_by=None, stripe_session_id=None,
