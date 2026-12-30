@@ -130,7 +130,7 @@ def _checkout(order, *, purpose, item_amount, shipping_amount, item_label):
         mode='payment',
         locale='es',
         success_url=f"{frontend}/mis-ordenes?presale_session={{CHECKOUT_SESSION_ID}}",
-        cancel_url=(f"{frontend}/preventas/{presales[-1].slug}" if purpose == 'reserve' else f"{frontend}/mis-ordenes"),
+        cancel_url=(f"{frontend}/preventas/{presales[-1].slug}?pago=cancelado" if purpose == 'reserve' else f"{frontend}/mis-ordenes"),
         customer_email=order.user.email if order.user else None,
         client_reference_id=order.code,
         expires_at=int(time.time()) + svc.CHECKOUT_MINUTES * 60,
@@ -174,6 +174,8 @@ def presale_reserve(request):
             return error_response(exc.message, status_code=502, code=exc.code)
         details['zip'] = svc.shipping.normalize_zip_code(details['zip'])
 
+    # A payment they left open doesn't compete with this one for the copies or the limit.
+    svc.release_unpaid(request.user, [option.pk for option, _ in lines])
     try:
         order = svc.create_order(
             lines, buyer=request.user, source='online', delivery=delivery, shipping_details=details,
@@ -199,7 +201,15 @@ def presale_reserve(request):
         order.save(update_fields=['status'])
         return error_response("No pudimos iniciar el pago. Intenta de nuevo.", status_code=502,
                               code="checkout_error", details=str(exc))
+    PreSaleOrder.objects.filter(pk=order.pk).update(checkout_session_id=session.get('id') or '')
     return Response({'checkout_url': session.get('url'), 'code': order.code})
+
+
+@api_view(['POST'])
+@permission_classes([IsAuthenticated])
+def presale_release(request):
+    """The buyer came back from Stripe without paying: their copies are free again."""
+    return Response({'released': svc.release_unpaid(request.user)})
 
 
 def _own_order(request, code):

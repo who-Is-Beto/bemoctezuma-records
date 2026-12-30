@@ -165,6 +165,8 @@ class PreSaleOrder(models.Model):
     deadline_override = models.DateField(null=True, blank=True)
     # Online reservations hold the copy while the customer is in Stripe.
     hold_expires_at = models.DateTimeField(null=True, blank=True)
+    # The Stripe page holding them: closed before the copies are released.
+    checkout_session_id = models.CharField(max_length=255, blank=True, default='')
     # When the record price got fully covered: the day it counts in Ventas.
     paid_at = models.DateTimeField(null=True, blank=True)
     delivered_at = models.DateTimeField(null=True, blank=True)

@@ -49,9 +49,9 @@ class PreSaleOptionPublicSerializer(serializers.ModelSerializer):
         return obj.arrived_at is not None
 
     def get_bought(self, obj):
-        # How many the signed-in buyer already holds: the page caps the stepper at the limit.
+        # How many the signed-in buyer already has: the page caps the stepper at the limit.
         user = getattr(self.context.get('request'), 'user', None)
-        return svc.held_by_user(obj, user) if user and user.is_authenticated else 0
+        return svc.bought_by_user(obj, user) if user and user.is_authenticated else 0
 
 
 class PreSalePublicSerializer(serializers.ModelSerializer):

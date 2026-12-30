@@ -99,6 +99,7 @@ urlpatterns = [
     path('presales/', views.presale_list, name='presale-list'),
     path('presales/shipping-estimate/', views.presale_shipping_estimate, name='presale-shipping-estimate'),
     path('presales/reserve/', views.presale_reserve, name='presale-reserve'),
+    path('presales/release/', views.presale_release, name='presale-release'),
     path('presales/checkout/complete/', views.presale_checkout_complete, name='presale-checkout-complete'),
     path('presales/orders/mine/', views.presale_my_orders, name='presale-my-orders'),
     path('presales/orders/<str:code>/qr.png', views.presale_order_qr, name='presale-order-qr'),
